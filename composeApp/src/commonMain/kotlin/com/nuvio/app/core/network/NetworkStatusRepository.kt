@@ -136,6 +136,12 @@ object NetworkStatusRepository {
             return NetworkCondition.NoInternet
         }
 
+        // No backend configured (personal build): there is nothing to reach, so don't report
+        // "servers unreachable" just because the empty backend URL cannot be probed.
+        if (ServerConfigurationRepository.active.value.backendUrl.isBlank()) {
+            return NetworkCondition.Online
+        }
+
         val supabaseReachable = SupabaseEndpointConfig.restEndpointUrls().any { url ->
             probeReachable(
                 url = url,
