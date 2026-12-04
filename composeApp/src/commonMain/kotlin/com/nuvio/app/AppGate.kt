@@ -1,7 +1,6 @@
 package com.nuvio.app
 
 import com.nuvio.app.features.settings.PreloadAppBrandWordmark
-import com.nuvio.app.features.settings.ThemeSettingsRepository
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.tween
@@ -53,6 +52,9 @@ import com.nuvio.app.features.profiles.profileAvatarImageUrl
 import com.nuvio.app.navigation.AppRoute
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+
+/** When true the login screen is skipped and the app starts as a local guest. */
+private const val AUTO_GUEST_MODE = true
 
 private enum class AppGateScreen {
     Loading,
@@ -220,7 +222,6 @@ internal fun AppGate(
     }
 
     fun afterProfilePreload(profile: NuvioProfile, select: () -> Unit) {
-        ThemeSettingsRepository.applyProfileTheme(profile.profileIndex)
         gateScope.launch {
             ProfileRepository.preload(profile.profileIndex)
             if (transitioningProfile?.profileIndex != profile.profileIndex) return@launch
@@ -476,6 +477,11 @@ internal fun AppGate(
             is AuthState.Unauthenticated -> {
                 if (allowCachedProfileAccess) {
                     enterProfileGate(cachedProfiles, syncOnEnter = false)
+                } else if (AUTO_GUEST_MODE) {
+                    // Personal build: no Nuvio backend configured, so skip the login screen and
+                    // run as a local guest. The state flips to Authenticated and this effect
+                    // re-runs into the profile gate. Set AUTO_GUEST_MODE to false to restore login.
+                    AuthRepository.signInAnonymously()
                 } else {
                     ProfileRepository.clearInMemory()
                     profileSelectionLoading = false
