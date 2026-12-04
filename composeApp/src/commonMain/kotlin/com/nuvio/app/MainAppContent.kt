@@ -68,7 +68,6 @@ import com.nuvio.app.core.logging.InAppLogger
 import com.nuvio.app.core.format.formatReleaseDateForDisplay
 import com.nuvio.app.core.network.NetworkCondition
 import com.nuvio.app.core.network.NetworkStatusRepository
-import com.nuvio.app.core.poster.playbackBackground
 import com.nuvio.app.core.sync.AppForegroundMonitor
 import com.nuvio.app.core.sync.AppVisibility
 import com.nuvio.app.core.sync.ProfileSettingsSync
@@ -111,6 +110,10 @@ import com.nuvio.app.features.collection.CollectionSyncService
 import com.nuvio.app.features.details.MetaDetailsRepository
 import com.nuvio.app.features.details.MetaScreenSettingsRepository
 import com.nuvio.app.features.downloads.DownloadItem
+import com.nuvio.app.features.locallibrary.LocalCachedMeta
+import com.nuvio.app.features.locallibrary.LocalLibraryEntry
+import com.nuvio.app.features.locallibrary.LocalLibraryRepository
+import com.nuvio.app.features.locallibrary.LocalLibraryScreen
 import com.nuvio.app.features.downloads.DownloadSubtitles
 import com.nuvio.app.features.downloads.DownloadsRepository
 import com.nuvio.app.features.home.HomeCatalogSection
@@ -1037,6 +1040,51 @@ internal fun MainAppContent(
             navController.navigate(PlayerRoute(launchId = launchId, title = playerLaunch.title))
         }
 
+        fun openLocalLibraryEntry(entry: LocalLibraryEntry, meta: LocalCachedMeta?) {
+            val match = entry.match ?: return
+            val videoId = LocalLibraryRepository.videoIdFor(entry).orEmpty()
+            val episode = meta?.episodes?.firstOrNull {
+                it.season == entry.parsed.season && it.episode == entry.parsed.episode
+            }
+            val resumeEntry = videoId
+                .takeIf { it.isNotBlank() }
+                ?.let(WatchProgressRepository::progressForVideo)
+                ?.takeIf { it.isResumable }
+
+            val playerLaunch = PlayerLaunch(
+                profileId = activePlaybackProfileId,
+                title = meta?.name ?: entry.parsed.title,
+                sourceUrl = entry.file.uri,
+                sourceHeaders = emptyMap(),
+                sourceResponseHeaders = emptyMap(),
+                externalSubtitles = DownloadSubtitles.localSubtitles(entry.file.uri),
+                streamType = null,
+                logo = meta?.logo,
+                poster = meta?.poster,
+                background = meta?.background,
+                seasonNumber = entry.parsed.season,
+                episodeNumber = entry.parsed.episode,
+                episodeTitle = episode?.title,
+                episodeThumbnail = episode?.thumbnail,
+                streamTitle = entry.file.fileName,
+                streamSubtitle = null,
+                providerName = "Local library",
+                providerAddonId = null,
+                contentType = match.metaType,
+                videoId = videoId,
+                parentMetaId = match.metaId,
+                parentMetaType = match.metaType,
+                initialPositionMs = resumeEntry?.lastPositionMs?.takeIf { it > 0L } ?: 0L,
+                initialProgressFraction = resumeEntry?.progressFraction?.takeIf { it > 0f },
+            )
+            if (playerSettingsUiState.externalPlayerEnabled) {
+                coroutineScope.launch { openExternalPlayback(playerLaunch) }
+                return
+            }
+            val launchId = PlayerLaunchStore.put(playerLaunch)
+            navController.navigate(PlayerRoute(launchId = launchId, title = playerLaunch.title))
+        }
+
         fun openExternalStreamUrl(url: String): Boolean {
             val opened = runCatching {
                 uriHandler.openUri(url)
@@ -1466,7 +1514,7 @@ internal fun MainAppContent(
                     title = item.title,
                     logo = item.logo,
                     poster = item.poster,
-                    background = item.playbackBackground(),
+                    background = item.background,
                     seasonNumber = item.seasonNumber,
                     episodeNumber = item.episodeNumber,
                     episodeTitle = item.episodeTitle,
@@ -1741,6 +1789,7 @@ internal fun MainAppContent(
                                     }
                                 },
                                 onDownloadsClick = { navController.navigate(DownloadsRoute(downloadsTitle)) },
+                                onLocalLibraryClick = { navController.navigate(LocalLibraryRoute("Local library")) },
                                 onOpenDownload = ::openDownloadedItem,
                                 onContinueWatchingClick = onContinueWatchingClick,
                                 onContinueWatchingLongPress = onContinueWatchingLongPress,
@@ -1969,6 +2018,13 @@ internal fun MainAppContent(
                         navController = navController,
                         useNativeNavigation = useNativeNavigation,
                         onOpenDownload = ::openDownloadedItem,
+                    )
+                }
+                entry<LocalLibraryRoute> { route ->
+                    val onBack = rememberGuardedPopBackStack(navController, route)
+                    LocalLibraryScreen(
+                        onBack = onBack,
+                        onPlay = ::openLocalLibraryEntry,
                     )
                 }
                 entry<DownloadsSettingsRoute> { route ->

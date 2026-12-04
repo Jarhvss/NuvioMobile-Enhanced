@@ -1,0 +1,114 @@
+LOCAL LIBRARY FOR NUVIO ENHANCED - HANDOFF MAP
+==============================================
+Repo: https://github.com/luqmanfadlli/NuvioMobile-Enhanced  (Kotlin Multiplatform, Compose; Android + iOS targets only)
+Written: 2026-12-04. Written by Claude. Read this top to bottom before touching anything.
+
+HOW TO USE THIS FILE WITH ANOTHER AI
+- Give it: (1) the repo link above, (2) this txt, (3) local-library.patch if it is not already merged.
+- Apply the patch first:  git apply local-library.patch   (from the repo root, on the enhanced branch)
+- Then tell it: "Continue the TODO list in section 7 of this file."
+
+1. GOAL
+Let the app index the user's own video files (local folders), match each to an item from the
+user's installed Stremio-style addons, and keep (cache) everything the details page needs:
+poster WITH badges (user runs a "fr badges" poster addon), title logo PNG, backdrop, description,
+cast with photos, genres, ratings, episode list. It must keep working offline after matching.
+
+2. STATUS  (be honest about this)
+- ALL CODE IS UNBUILT AND UNTESTED. No Gradle / Android SDK was available when it was written.
+  First job for whoever continues: run  ./gradlew :composeApp:compileDebugKotlinAndroid  and fix compile errors.
+- Parser logic was sanity-checked with a Python port only. Tests exist but have not been run:
+  composeApp/src/commonTest/kotlin/com/nuvio/app/features/locallibrary/LocalFilenameParserTest.kt
+- iOS scanner is a stub (returns nothing). Android is the only working platform.
+- Nothing was pushed. Changes live only in the patch.
+
+3. DESIGN DECISIONS (do not undo without a reason)
+- Separate module features/locallibrary, NOT built on Downloads. Reason: Downloads has
+  auto-delete-watched / cleanup logic that must never touch the user's real files.
+- Persistence = AppFileCache (core/storage/AppFileCache.kt) JSON at "local_library/snapshot.json".
+  No new expect/actual for storage. Library is device-wide, not per profile.
+- Matching reuses the addons' own catalog `search` extra (same as Search tab) via fetchCatalogPage().
+  Metadata reuses MetaDetailsRepository.fetch(). Nothing new talks to the network directly.
+- Artwork: the poster URL is stored exactly as the addon returned it, so badge-overlay posters
+  stay intact. Optional setting "artworkAddonManifestUrl": if the search hit came from that addon,
+  its poster wins over the meta poster. Images are displayed with Coil (AsyncImage) which has its
+  own disk cache. There is NO separate byte-level image cache yet (see TODO).
+- Playback: local entries open through the existing PlayerLaunch (MainAppContent.openLocalLibraryEntry),
+  with parentMetaId/videoId set from the match, so watch progress / Continue Watching work.
+
+4. FILE MAP
+New (all under composeApp/src):
+ commonMain/.../features/locallibrary/
+   LocalLibraryModels.kt      Data classes: LocalMediaFile, ParsedLocalName, LocalMatchState,
+                              LocalMatch, LocalLibraryEntry, LocalCachedMeta (+Cast, Episode),
+                              LocalLibraryRoot, LocalLibrarySnapshot (what is saved to disk).
+   LocalFilenameParser.kt     Pure Kotlin: file name (+ folder names) -> title/year/season/episode.
+                              Handles SxxExx, multi-episode, 1x02, "Season 1 Episode 2", scene junk.
+   LocalLibraryMatcher.kt     search(parsed, addons) -> scored candidates; score() = title token overlap
+                              + year + type. AutoAcceptScore = 0.78.
+   LocalLibraryRepository.kt  Singleton state (StateFlow LocalLibraryUiState): roots, scanAll(),
+                              mergeScan(), matchPending(), candidatesFor(), setManualMatch(),
+                              refreshMeta(), findPlayable(), videoIdFor(), persistence.
+   LocalLibraryScanner.kt     expect object: scan(rootUri): List<LocalMediaFile>.
+   LocalLibraryScreen.kt      Compose UI: poster grid, title dialog (logo, genres, description, cast,
+                              files), Unmatched list + "Fix match" dialog, poster-source chooser.
+ androidMain/.../features/locallibrary/LocalLibraryScanner.android.kt
+                              SAF tree walk with DocumentsContract. initialize(context) is called in MainActivity.
+ iosMain/.../features/locallibrary/LocalLibraryScanner.ios.kt     STUB.
+ commonTest/.../features/locallibrary/LocalFilenameParserTest.kt
+
+Edited:
+ navigation/Routes.kt            + LocalLibraryRoute
+ AppNavigationSupport.kt         + subclass(LocalLibraryRoute ...) in the polymorphic serializer module
+ AppShellComponents.kt           + onLocalLibraryClick in actions, passed to LibraryScreen
+ features/library/LibraryScreen.kt   + onLocalLibraryClick param, folder icon button next to Downloads
+ MainAppContent.kt               + imports, onLocalLibraryClick -> navigate, openLocalLibraryEntry(),
+                                  entry<LocalLibraryRoute> { LocalLibraryScreen }
+ androidMain/.../MainActivity.kt + LocalLibraryScanner.initialize(applicationContext)
+
+Existing code worth knowing (read-only references):
+ features/downloads/OfflineShowMetadata.kt   similar idea (StoredOfflineMeta) for downloads
+ features/downloads/DownloadsRepository.kt   isSupportedDownloadUrl() rejects magnet:/.torrent
+ features/p2p/P2pStreaming.kt                built-in torrent engine (separate topic, not used here)
+ core/poster/CustomPosterUrlResolver.kt      RPDB-style poster URL patterns (user setting)
+ features/settings/DownloadsSettingsPage.kt  DownloadLocationPicker (expect/actual folder picker, reused)
+
+5. FLOW
+ Add folder (DownloadLocationPicker -> persisted SAF uri) -> LocalLibraryRepository.addRoot + scanAll
+ -> LocalLibraryScanner.scan -> mergeScan (parse names, keep Manual matches, prune missing files)
+ -> matchPendingInternal: one addon search per distinct (title, year, isEpisode), best score >= 0.78
+    -> fetchAndStoreMeta (MetaDetailsRepository.fetch) -> LocalCachedMeta saved in metaById
+ -> UI reads uiState.titles. Tap file -> openLocalLibraryEntry -> PlayerLaunch(sourceUrl = file uri).
+
+6. KNOWN RISKS / THINGS LIKELY TO NEED FIXING
+- Compile errors are likely (never built). Check visibility: DownloadsClock and DownloadLocationPicker are
+  `internal`; same module so OK, but verify.
+- DownloadLocationPicker asks for read+write SAF permission; read-only would be enough for a library.
+- Player must accept content:// document URIs. Downloads with a custom SAF folder already play content://,
+  so it should; untested here.
+- Matching is title-only against search results. Anime absolute numbering, specials (S00), and
+  titles in French vs English can mismatch. "Fix match" is the escape hatch.
+- Series episode id (videoIdFor) depends on the addon's episode list having season/episode numbers.
+- persist() runs on every update; with thousands of files, debounce it.
+- No background rescan; user taps refresh.
+
+7. TODO (in priority order)
+ 1. Build for Android, fix compile errors, run LocalFilenameParserTest.
+ 2. Test on a device with a real SAF folder: scan, match, play, resume.
+ 3. Explicit artwork cache: download poster / logo / backdrop / cast photos / episode thumbs to files
+    (app cache dir or filesDir) and store local paths in LocalCachedMeta, so badges survive the addon
+    changing or going offline. Needs an expect fun for file write + a ktor/addon http fetch of bytes.
+    Show cached path first in LocalLibraryScreen, fall back to the URL.
+ 4. Make the details page (MetaDetailsScreen) show a "Play from local library" source when
+    LocalLibraryRepository.findPlayable(metaId, season, episode) != null. Also mark episodes as available.
+ 5. iOS scanner: NSFileManager walk of the security-scoped bookmark (see DownloadLocationBookmark.ios.kt).
+ 6. Show local titles as a Library row / Home row; sort + filter (movies / series).
+ 7. Sidecar subtitles (.srt next to the video) via SAF listing; DownloadSubtitles.localSubtitles only handles file:.
+ 8. Debounce persistence, background rescan, detect moved/renamed files by size+name.
+ 9. Settings string resources / localisation (UI strings are hard-coded English now).
+ 10. Strip the hard-coded "Local library" title into string resources.
+
+8. DO NOT
+- Do not route local files through DownloadsRepository.
+- Do not add auto-delete of any kind.
+- Do not hit TMDB/addons directly from UI code; go through the repository.
